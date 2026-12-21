@@ -857,6 +857,33 @@ class MainActivity : Activity() {
             addView(button, LinearLayout.LayoutParams(WRAP_CONTENT, 48).apply { marginStart = 14 })
             return button
         }
+        val prefs = context.getSharedPreferences("speech", 0)
+        val speech = LinearLayout(context)
+        place(speech, 145, 30, 690, 52)
+        speech.option("音声設定") {
+            val box = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(32, 12, 32, 12)
+            }
+            val toggle = android.widget.Switch(context).apply {
+                text = "Irodori-TTS（オフでMuse標準）"
+                isChecked = prefs.getBoolean("enabled", false)
+            }
+            val voice = android.widget.EditText(context).apply {
+                hint = "参照音声ID（例：chu2）"
+                setSingleLine()
+                setText(prefs.getString("voice", "chu2"))
+            }
+            box.addView(toggle)
+            box.addView(voice)
+            android.app.AlertDialog.Builder(context).setTitle("音声通話・次回から適用")
+                .setMessage("オンにすると返答テキストをFandaunへ送信します。参照音声ID：chu2 / glados / glados_game_en / none")
+                .setView(box).setNegativeButton("キャンセル", null)
+                .setPositiveButton("保存") { _, _ ->
+                    prefs.edit().putBoolean("enabled", toggle.isChecked)
+                        .putString("voice", voice.text.toString().trim().ifBlank { "chu2" }).apply()
+                }.show()
+        }
         val modes = row("通話モード", 82)
         modeButtons = listOf("音声", "映像").mapIndexed { index, name ->
             modes.option(name) {

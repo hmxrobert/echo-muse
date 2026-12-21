@@ -991,6 +991,8 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                         deviceId = pairing.nodeId,
                         screen = true,
                         halfDuplex = true,
+                        irodoriVoice = appContext?.getSharedPreferences("speech", 0)
+                            ?.takeIf { it.getBoolean("enabled", false) }?.getString("voice", "chu2"),
                         silenceTimer = silenceTimer,
                         overallTimeoutSec = 300.0,
                         onRemoteCleanupFailed = { failedCallId, bodyBytes ->

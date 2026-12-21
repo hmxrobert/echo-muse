@@ -243,6 +243,7 @@ internal class RealtimeVoiceCall(
     private val halfDuplex: Boolean = true,
     private val overallTimeoutSec: Double = 300.0,
     private val onRemoteCleanupFailed: ((callId: String, bodyBytes: ByteArray) -> Unit)? = null,
+    private val irodoriVoice: String? = null,
     private val onEvent: (VoiceCallEvent) -> Unit = {},
 ) {
     companion object {
@@ -368,6 +369,7 @@ internal class RealtimeVoiceCall(
 
         try {
             coroutineScope {
+                speechScope = this
                 val recvJob = launch { receiveLoop() }
                 val inputJob = launch { inputLoop(source) }
                 val playJob = launch { playLoop() }
@@ -375,6 +377,7 @@ internal class RealtimeVoiceCall(
 
                 endReason = stopRequested.await()
                 remoteEnded = true
+                synchronized(lock) { speechScope = null; cancelSpeechLocked() }
                 recvJob.cancel()
                 inputJob.cancel()
                 playJob.cancel()
@@ -612,7 +615,7 @@ internal class RealtimeVoiceCall(
                 suppressed = true
             }
         }
-        for (ev in toEmit) onEvent(ev)
+        for (ev in toEmit) emitWords(ev)
         if (suppressed) onEvent(VoiceCallEvent.InputSuppressed)
 
         val pcm = extractAudioFromEvent(event)
@@ -628,6 +631,7 @@ internal class RealtimeVoiceCall(
                 }
                 val verdict = replyGate.audioVerdict(event)
                 applyReplyFlushLocked()
+                if (irodoriVoice != null) return
                 when (verdict) {
                     ReplyGate.VERDICT_DROP -> Unit
                     ReplyGate.VERDICT_HOLD -> {
@@ -658,7 +662,51 @@ internal class RealtimeVoiceCall(
                 else -> Unit
             }
         }
-        if (emitNow) onEvent(ev)
+        if (emitNow) emitWords(ev)
+    }
+
+    private var speechScope: CoroutineScope? = null
+    private val speechJobs = mutableSetOf<kotlinx.coroutines.Job>()
+    private val speechMutex = kotlinx.coroutines.sync.Mutex()
+
+    private fun cancelSpeechLocked() {
+        speechJobs.toList().forEach { it.cancel() }
+        speechJobs.clear()
+    }
+
+    private fun emitWords(ev: VoiceCallEvent) {
+        onEvent(ev)
+        val voice = irodoriVoice ?: return
+        if (ev !is VoiceCallEvent.TranscriptDone || ev.text.isBlank()) return
+        synchronized(lock) {
+            val scope = speechScope ?: return
+            val job = scope.launch {
+                speechMutex.lock()
+                try {
+                    val pcm = Irodori.render(voice, ev.text)
+                    var offset = 0
+                    while (isActive && offset < pcm.size) {
+                        val end = minOf(offset + FRAME_BYTES * 10, pcm.size)
+                        val queued = synchronized(lock) {
+                            if (!isActive || playbackBytes + end - offset > MAX_PLAYBACK_BYTES) false
+                            else {
+                                queuePcmLocked(pcm.copyOfRange(offset, end))
+                                true
+                            }
+                        }
+                        if (queued) offset = end else delay(FRAME_MS)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    android.util.Log.w("EchoMuse", "Irodori synthesis failed: " + e.javaClass.simpleName)
+                } finally {
+                    speechMutex.unlock()
+                }
+            }
+            speechJobs.add(job)
+            job.invokeOnCompletion { synchronized(lock) { speechJobs.remove(job) } }
+        }
     }
 
     private fun queuePcmLocked(pcm: ByteArray) {
@@ -698,6 +746,7 @@ internal class RealtimeVoiceCall(
     }
 
     private fun flushAllPlaybackLocked() {
+        cancelSpeechLocked()
         waitingItems.clear()
         waitingBytes = 0
         playbackQueue.clear()
@@ -840,7 +889,7 @@ internal class RealtimeVoiceCall(
                 return
             }
             val thinking = synchronized(lock) { working || activeTurns.isNotEmpty() }
-            if (ready.isCompleted && silenceTimer.expired(thinking || heldByServer || isSpeakingOrResponseOpen())) {
+            if (ready.isCompleted && silenceTimer.expired(synchronized(lock) { speechJobs.isNotEmpty() } || thinking || heldByServer || isSpeakingOrResponseOpen())) {
                 stopRequested.complete("idle_timeout")
                 return
             }
